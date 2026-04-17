@@ -1,0 +1,92 @@
+### API & Feature Cheat Sheet
+
+- **Health**
+  - **GET** `/health` – Simple liveness check. Returns basic status JSON.
+
+- **Core Chat (no history)**
+  - **POST** `/chat`
+    - **Body**: `{ "message": "your question" }`
+    - **Auth**:
+      - If `AUTH_ENABLED=false` → public.
+      - If `AUTH_ENABLED=true` → requires `Authorization: Bearer <JWT>`.
+    - **Behavior**:
+      - Calls Ollama with the message (and optional context if you pass it yourself in code).
+      - If `REDIS_ENABLED=true` (and `REDIS_URL` valid):
+        - Uses Redis as a cache: identical prompts return cached responses.
+
+- **Conversations (MongoDB history)**
+  - **Prereq**: `MONGODB_ENABLED=true` and app can reach MongoDB.
+  - **DB**: Uses `chatbot` database, `conversations` collection.
+  - **Start conversation**
+    - **POST** `/conversations`
+    - **Response**: `{ "conversation_id": "<id>" }`
+    - **Effect**: Inserts a new conversation document with timestamps, empty `messages`.
+  - **Get conversation history**
+    - **GET** `/conversations/{conversation_id}`
+    - **Response**: `{ "conversation_id": "<id>", "messages": [ { "role": "...", "content": "..." }, ... ] }`
+  - **Chat within conversation (with history)**
+    - **POST** `/conversations/{conversation_id}/messages`
+    - **Body**: `{ "message": "your question" }`
+    - **Flow**:
+      - Loads previous `messages` from MongoDB.
+      - Builds a prompt from the last 10 messages + your new message.
+      - Calls Ollama to get a reply.
+      - Appends **two messages** to MongoDB:
+        - `{ "role": "user", "content": <your message> }`
+        - `{ "role": "assistant", "content": <AI reply> }`
+    - **Response**: `{ "response": "<AI reply>", "conversation_id": "<id>" }`
+
+- **Auth (JWT, via MongoDB users)**
+  - **Prereq**: `AUTH_ENABLED=true` **and** `MONGODB_ENABLED=true`.
+  - **DB**: Uses `chatbot` database, `users` collection.
+  - **Register**
+    - **POST** `/auth/register`
+    - **Body**: `{ "email": "you@example.com", "password": "plainPassword" }`
+    - **Effect**:
+      - Hashes password using Passlib `pbkdf2_sha256`.
+      - Inserts user into MongoDB.
+      - Returns a JWT access token.
+  - **Login**
+    - **POST** `/auth/login`
+    - **Body**: `{ "email": "...", "password": "..." }`
+    - **Effect**:
+      - Verifies password against stored hash.
+      - Returns a new JWT on success.
+  - **Current user**
+    - **GET** `/auth/me`
+    - **Headers**: `Authorization: Bearer <JWT>`
+    - **Effect**: Returns basic user info from Mongo (`_id`, `email`, etc.).
+  - **Using JWT with other endpoints**
+    - Add header: `Authorization: Bearer <token_from_register_or_login>`.
+    - `/chat` will reject with `401` if `AUTH_ENABLED=true` and header is missing/invalid.
+
+- **Addons & Flags (from `.env`)**
+  - **MongoDB**
+    - `MONGODB_ENABLED=true`
+    - `MONGODB_URI=...` (local or Atlas).
+    - When enabled:
+      - `/conversations` routes registered.
+      - Auth addon can store users.
+  - **Auth**
+    - `AUTH_ENABLED=true` (requires `MONGODB_ENABLED=true`).
+    - `JWT_SECRET`, `JWT_ALGORITHM`, `JWT_EXPIRE_MINUTES` configure tokens.
+  - **Redis**
+    - `REDIS_ENABLED=true`
+    - `REDIS_URL=redis://:password@host:port/db` (or `rediss://...`).
+    - `REDIS_CACHE_TTL_SECONDS` for cache TTL.
+    - When enabled:
+      - `/chat` and conversation chat use Redis cache keyed by full prompt.
+
+- **Typical Flows**
+  - **Basic non-auth chat**
+    - Set `AUTH_ENABLED=false`.
+    - `POST /chat` with `{ "message": "Hi" }`.
+  - **Auth + chat**
+    - Enable Mongo + Auth in `.env`.
+    - `POST /auth/register` → get JWT.
+    - `POST /chat` with `Authorization: Bearer <JWT>`.
+  - **Persistent conversation**
+    - Ensure Mongo enabled.
+    - `POST /conversations` → get `conversation_id`.
+    - Loop: `POST /conversations/{conversation_id}/messages` as you chat.
+
